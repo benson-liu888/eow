@@ -198,7 +198,9 @@ tr.detail td{white-space:normal;text-align:left;background:var(--bg)}
   <section id="v-month" class="stack" hidden>
     <div class="panel row" style="justify-content:space-between">
       <label class="f">月份<input type="month" id="mMonth"></label>
-      <div class="row"><button class="btn" type="button" data-refresh>重新整理</button><button class="btn primary" id="mExport" type="button">下載整月 Excel</button></div>
+      <div class="row"><button class="btn" type="button" data-refresh>重新整理</button>
+        <label class="f">下載範圍<select id="mScope"><option value="all">全部門市（一個檔）</option><option value="zip">各店分檔（壓縮成一個 zip）</option></select></label>
+        <button class="btn primary" id="mExport" type="button">下載整月 Excel</button></div>
     </div>
     <div class="tbl"><table id="mTable"></table></div>
     <p class="note">應交 = 非休假且已過截止（或已交）的天數。繳交率 = 已交 ÷ 應交；遲交率 = 遲交 ÷ 應交；未交率 = 未交 ÷ 應交。</p>
@@ -220,6 +222,7 @@ tr.detail td{white-space:normal;text-align:left;background:var(--bg)}
 <div class="toast" id="toast" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
 /* ====== 把 Google Apps Script 部署後的網址貼在這裡 ====== */
 const API_URL = "https://script.google.com/macros/s/AKfycbx9g421Fe1uDPiadvA3ECEO9TRws2oP66FREUiRLTFVeydI8CGJz4ytjwbrH-lWyTLisQ/exec";
@@ -444,15 +447,33 @@ function exportDay(){
   XLSX.utils.book_append_sheet(wb,sheet([HEAD,...STORES.map((_,i)=>reportRow(d,i))],WID),"當日日報");
   saveWb(wb,`EOW_${d}.xlsx`);
 }
-function exportMonth(){
-  const ym=S.ym,days=monthDays(ym),st=monthStats(),t=totalOf(st),wb=XLSX.utils.book_new();
-  const sh=["門市","應交","準時","遲交","未交","休假","繳交率","遲交率","未交率","月預計業績","月業績","業績達成率","月預計杯數","月杯數","杯數達成率","自外送筆數","自外送杯數","原定工時","實際工時","平均產值"];
-  const sr=o=>[o.n,o.due,o.ok,o.late,o.miss,o.off,r3(o.subRate),r3(o.lateRate),r3(o.missRate),o.target,o.sales,r3(o.salesRate),o.cupTarget,o.cups,r3(o.cupRate),o.delivOrders,o.delivCups,o.hoursPlan,o.hoursActual,r3(o.prod)];
-  XLSX.utils.book_append_sheet(wb,sheet([sh,...st.map(sr),sr(t)],[12,6,6,6,6,6,8,8,8,11,11,10,11,9,10,10,10,9,9,9]),"月統計");
-  const rows=[];days.forEach(d=>STORES.forEach((_,i)=>{if(status(i,d)!=="none")rows.push(reportRow(d,i))}));
+const MSH=["門市","應交","準時","遲交","未交","休假","繳交率","遲交率","未交率","月預計業績","月業績","業績達成率","月預計杯數","月杯數","杯數達成率","自外送筆數","自外送杯數","原定工時","實際工時","平均產值"];
+const msr=o=>[o.n,o.due,o.ok,o.late,o.miss,o.off,r3(o.subRate),r3(o.lateRate),r3(o.missRate),o.target,o.sales,r3(o.salesRate),o.cupTarget,o.cups,r3(o.cupRate),o.delivOrders,o.delivCups,o.hoursPlan,o.hoursActual,r3(o.prod)];
+const MW=[12,6,6,6,6,6,8,8,8,11,11,10,11,9,10,10,10,9,9,9];
+/* idxs: 要放進檔案的門市代號 */
+function monthWorkbook(idxs){
+  const ym=S.ym,days=monthDays(ym),st=monthStats(),wb=XLSX.utils.book_new();
+  const pick=idxs.map(i=>st[i]);
+  const sumRows=idxs.length>1?[...pick.map(msr),msr(totalOf(pick))]:pick.map(msr);
+  XLSX.utils.book_append_sheet(wb,sheet([MSH,...sumRows],MW),"月統計");
+  const rows=[];days.forEach(d=>idxs.forEach(i=>{if(status(i,d)!=="none")rows.push(reportRow(d,i))}));
   XLSX.utils.book_append_sheet(wb,sheet([HEAD,...rows],WID),"每日明細");
-  XLSX.utils.book_append_sheet(wb,sheet([["門市",...days.map(d=>`${md(d)}(${wd(d)})`)],...STORES.map((n,i)=>[n,...days.map(d=>{const k=status(i,d);return k==="none"?"":ST[k][0]})])],[12,...days.map(()=>9)]),"繳交狀況");
-  saveWb(wb,`EOW_${ym}_月報.xlsx`);
+  XLSX.utils.book_append_sheet(wb,sheet([["門市",...days.map(d=>`${md(d)}(${wd(d)})`)],...idxs.map(i=>[STORES[i],...days.map(d=>{const k=status(i,d);return k==="none"?"":ST[k][0]})])],[12,...days.map(()=>9)]),"繳交狀況");
+  return wb;
+}
+async function exportMonth(){
+  if(typeof XLSX==="undefined"){toast("Excel 元件沒載入，請重新整理");return}
+  const ym=S.ym,scope=$("mScope").value;
+  if(scope==="all"){saveWb(monthWorkbook(STORES.map((_,i)=>i)),`EOW_${ym}_全部門市.xlsx`);return}
+  if(scope==="zip"){
+    if(typeof JSZip==="undefined"){toast("壓縮元件沒載入，請重新整理");return}
+    const zip=new JSZip();
+    STORES.forEach((n,i)=>zip.file(`EOW_${ym}_${n}.xlsx`,XLSX.write(monthWorkbook([i]),{type:"array",bookType:"xlsx"})));
+    const blob=await zip.generateAsync({type:"blob"});
+    const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`EOW_${ym}_各店.zip`;document.body.appendChild(a);a.click();
+    setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000);return;
+  }
+  const i=+scope;saveWb(monthWorkbook([i]),`EOW_${ym}_${STORES[i]}.xlsx`);
 }
 
 /* ---------- admin login ---------- */
@@ -470,6 +491,7 @@ function init(){
   const t=todayTW();
   $("fDate").value=t;$("dDate").value=t;$("mMonth").value=ymOf(t);$("sMonth").value=ymOf(t);
   legend($("legend1"));legend($("legend2"));
+  $("mScope").insertAdjacentHTML("beforeend",STORES.map((n,i)=>`<option value="${i}">${n}</option>`).join(""));
   $("fStore").onchange=()=>{lsSet("eow-store",$("fStore").value);onFormChange()};
   $("fDate").onchange=onFormChange;
   NUMF.forEach(f=>$(f).addEventListener("input",calc));
